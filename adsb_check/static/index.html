@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ADS-B 측정값 검사</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d12;
+    --panel: #131722;
+    --border: #232838;
+    --text: #e6e8ee;
+    --muted: #8b93a7;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --err: #ff5566;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+    padding: 24px;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  h1 { font-size: 20px; margin: 0; }
+  .status { color: var(--muted); font-size: 13px; }
+  .status .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ok);
+    margin-right: 6px;
+  }
+  .status.stale .dot { background: var(--err); }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  th, td {
+    padding: 8px 10px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr.has-error { background: rgba(255, 85, 102, 0.08); }
+  tbody tr.has-warning:not(.has-error) { background: rgba(245, 166, 35, 0.06); }
+  .anomalies { white-space: normal; max-width: 320px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    margin: 2px 4px 2px 0;
+  }
+  .badge.error { background: rgba(255, 85, 102, 0.18); color: var(--err); }
+  .badge.warning { background: rgba(245, 166, 35, 0.18); color: var(--warn); }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+  .mono { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>ADS-B 측정값 검사 대시보드</h1>
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">연결 중…</span></div>
+  </header>
+
+  <table>
+    <thead>
+      <tr>
+        <th>ICAO</th>
+        <th>콜사인</th>
+        <th>고도(ft)</th>
+        <th>속도(kt)</th>
+        <th>방위(°)</th>
+        <th>수직속도</th>
+        <th>위치</th>
+        <th>스쿽</th>
+        <th>지상</th>
+        <th>최근 수신</th>
+        <th>이상 징후</th>
+      </tr>
+    </thead>
+    <tbody id="rows">
+      <tr><td colspan="11" class="empty">데이터를 기다리는 중…</td></tr>
+    </tbody>
+  </table>
+
+<script>
+const ROWS = document.getElementById("rows");
+const STATUS = document.getElementById("status");
+const STATUS_TEXT = document.getElementById("statusText");
+
+function fmt(v, digits) {
+  if (v === undefined || v === null) return "–";
+  if (typeof v === "number" && digits !== undefined) return v.toFixed(digits);
+  return String(v);
+}
+
+function timeAgo(seconds) {
+  if (seconds < 1) return "방금";
+  if (seconds < 60) return Math.floor(seconds) + "초 전";
+  return Math.floor(seconds / 60) + "분 전";
+}
+
+function render(aircraft) {
+  if (!aircraft.length) {
+    ROWS.innerHTML = '<tr><td colspan="11" class="empty">수신된 항공기가 없습니다.</td></tr>';
+    return;
+  }
+
+  const now = Date.now() / 1000;
+  ROWS.innerHTML = aircraft.map((a) => {
+    const anomalies = a.anomalies || [];
+    const hasError = anomalies.some((x) => x.severity === "error");
+    const hasWarning = anomalies.some((x) => x.severity === "warning");
+    const rowClass = hasError ? "has-error" : hasWarning ? "has-warning" : "";
+
+    const badges = anomalies
+      .map((x) => `<span class="badge ${x.severity}">${x.message}</span>`)
+      .join("");
+
+    const position =
+      a.lat !== undefined && a.lon !== undefined
+        ? `${fmt(a.lat, 4)}, ${fmt(a.lon, 4)}`
+        : "–";
+
+    return `<tr class="${rowClass}">
+      <td class="mono">${a.icao}</td>
+      <td>${fmt(a.callsign)}</td>
+      <td class="mono">${fmt(a.altitude)}</td>
+      <td class="mono">${fmt(a.ground_speed)}</td>
+      <td class="mono">${fmt(a.track)}</td>
+      <td class="mono">${fmt(a.vertical_rate)}</td>
+      <td class="mono">${position}</td>
+      <td class="mono">${fmt(a.squawk)}</td>
+      <td>${a.on_ground ? "예" : a.on_ground === false ? "아니오" : "–"}</td>
+      <td class="mono">${timeAgo(now - a.last_seen)}</td>
+      <td class="anomalies">${badges || "–"}</td>
+    </tr>`;
+  }).join("");
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/aircraft");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    render(data.aircraft);
+    STATUS.classList.remove("stale");
+    STATUS_TEXT.textContent = `${data.count}대 추적 중 · ${new Date().toLocaleTimeString("ko-KR")}`;
+  } catch (err) {
+    STATUS.classList.add("stale");
+    STATUS_TEXT.textContent = "서버에 연결할 수 없습니다";
+  }
+}
+
+poll();
+setInterval(poll, 1500);
+</script>
+</body>
+</html>
